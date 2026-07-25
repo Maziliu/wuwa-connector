@@ -15,16 +15,6 @@ BACKEND_URL = os.getenv("BACKEND_URL")
 CLIENT_LOG_DIRECTORY = os.environ["CLIENT_LOG_DIRECTORY"]
 DISCORD_WEBHOOK = os.getenv("DISCORD_WEBHOOK")
 
-if (
-    not BACKEND_API_KEY
-    or not BACKEND_URL
-    or not CLIENT_LOG_DIRECTORY
-    or not DISCORD_WEBHOOK
-):
-    print("One or more env are None")
-    exit(1)
-
-
 def log(message: str, title: str = "", isError: bool = False) -> None:
     if not DISCORD_WEBHOOK:
         return
@@ -41,7 +31,6 @@ def log(message: str, title: str = "", isError: bool = False) -> None:
         },
         headers={"Content-Type": "application/json"},
     )
-
 
 def decodeBytes(rawBytes: bytes) -> bytearray:
     decoded = bytearray(rawBytes)
@@ -106,6 +95,13 @@ def tailForCredentials(
             ):
                 return
 
+if (
+    not BACKEND_API_KEY
+    or not BACKEND_URL
+    or not CLIENT_LOG_DIRECTORY
+):
+    log("One or more env are None")
+    exit(1)
 
 try:
     result = {}
