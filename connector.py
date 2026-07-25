@@ -116,7 +116,7 @@ def tailForCredentials(
 
             if not worldEntered and worldDonePattern.search(decodedBuffer):
                 worldEntered = True
-                log(f"{json.dumps(result)}", "Found")
+                log(f"{json.dumps(result, indent=2)}", "Found")
 
             if worldEntered and all(
                 result.get(key) is not None
