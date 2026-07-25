@@ -12,8 +12,9 @@ import requests
 load_dotenv()
 BACKEND_API_KEY = os.getenv("BACKEND_API_KEY")
 BACKEND_URL = os.getenv("BACKEND_URL")
-CLIENT_LOG_DIRECTORY = os.environ["CLIENT_LOG_DIRECTORY"]
+CLIENT_LOG_PATH = os.environ["CLIENT_LOG_PATH"]
 DISCORD_WEBHOOK = os.getenv("DISCORD_WEBHOOK")
+
 
 def log(message: str, title: str = "", isError: bool = False) -> None:
     if not DISCORD_WEBHOOK:
@@ -32,6 +33,7 @@ def log(message: str, title: str = "", isError: bool = False) -> None:
         headers={"Content-Type": "application/json"},
     )
 
+
 def decodeBytes(rawBytes: bytes) -> bytearray:
     decoded = bytearray(rawBytes)
     for i in range(len(decoded)):
@@ -43,8 +45,36 @@ def decodeBytes(rawBytes: bytes) -> bytearray:
     return decoded
 
 
+def fileInformation(path: str):
+    try:
+        fileInfo = os.stat(path)
+        return (fileInfo.st_dev, fileInfo.st_ino, fileInfo.st_size)
+    except FileNotFoundError:
+        return None
+
+
+def waitForFreshLog(
+    logPath: str, previousLogFileInfo, stopEvent: threading.Event, pollInterval: float
+) -> bool:
+    while not stopEvent.is_set():
+        current = fileInformation(logPath)
+        if current is not None:
+            if previousLogFileInfo is None: # The previous log file is deleted and created again 
+                return True
+            sameInode = current[:2] == previousLogFileInfo[:2]
+            shrunk = current[2] < previousLogFileInfo[2]
+            if not sameInode or shrunk: # The previous log file is not deleted but instead reused and wiped
+                return True
+        time.sleep(pollInterval)
+    return False
+
+
 def tailForCredentials(
-    logPath: str, result: dict, stopEvent: threading.Event, pollInterval: float = 0.25
+    logPath: str,
+    staleIdentity,
+    result: dict,
+    stopEvent: threading.Event,
+    pollInterval: float = 0.25,
 ) -> None:
     playerIdPattern = re.compile(r"SetUserId\s*\[playerId:\s*(\d+)\]")
     oauthCodePattern = re.compile(
@@ -53,14 +83,13 @@ def tailForCredentials(
     userInfoUrlPattern = re.compile(
         r'https://gar-service\.aki-game\.net/UserRegion/GetUserInfo\?[^\s\]"]+'
     )
+    worldDonePattern = re.compile(r"WorldDoneAndCloseLoading")
 
-    while not os.path.exists(logPath) and not stopEvent.is_set():
-        time.sleep(pollInterval)
-
-    if stopEvent.is_set():
+    if not waitForFreshLog(logPath, staleIdentity, stopEvent, pollInterval):
         return
 
     decodedBuffer = ""
+    worldEntered = False
 
     with open(logPath, "rb") as file:
         while not stopEvent.is_set():
@@ -71,35 +100,32 @@ def tailForCredentials(
 
             decodedBuffer += decodeBytes(chunk).decode("utf-8", errors="replace")
 
-            if result.get("playerId") is None:
-                match = playerIdPattern.search(decodedBuffer)
-                if match:
-                    result["playerId"] = match.group(1)
-                    log(f"{result['playerId']}", "Found")
+            playerIdMatches = playerIdPattern.findall(decodedBuffer)
+            if playerIdMatches:
+                result["playerId"] = playerIdMatches[-1]
 
-            if result.get("oauthCode") is None:
-                match = oauthCodePattern.search(decodedBuffer)
-                if match:
-                    result["oauthCode"] = match.group(1)
-                    log(f"{result['oauthCode']}", "Found")
+            oauthMatches = oauthCodePattern.findall(decodedBuffer)
+            if oauthMatches:
+                result["oauthCode"] = oauthMatches[-1]
 
-            if result.get("userInfoUrl") is None:
-                match = userInfoUrlPattern.search(decodedBuffer.replace("\n", ""))
-                if match:
-                    result["userInfoUrl"] = match.group(0)
-                    log(f"{result['userInfoUrl']}", "Found")
+            userInfoMatches = userInfoUrlPattern.findall(
+                decodedBuffer.replace("\n", "")
+            )
+            if userInfoMatches:
+                result["userInfoUrl"] = userInfoMatches[-1]
 
-            if all(
+            if not worldEntered and worldDonePattern.search(decodedBuffer):
+                worldEntered = True
+                log(f"{json.dumps(result)}", "Found")
+
+            if worldEntered and all(
                 result.get(key) is not None
                 for key in ("playerId", "oauthCode", "userInfoUrl")
             ):
                 return
 
-if (
-    not BACKEND_API_KEY
-    or not BACKEND_URL
-    or not CLIENT_LOG_DIRECTORY
-):
+
+if not BACKEND_API_KEY or not BACKEND_URL or not CLIENT_LOG_PATH:
     log("One or more env are None")
     exit(1)
 
@@ -107,9 +133,11 @@ try:
     result = {}
     stopEvent = threading.Event()
 
+    previousLogFileInfo = fileInformation(CLIENT_LOG_PATH)
+
     tailThread = threading.Thread(
         target=tailForCredentials,
-        args=(CLIENT_LOG_DIRECTORY, result, stopEvent),
+        args=(CLIENT_LOG_PATH, previousLogFileInfo, result, stopEvent),
         daemon=True,
     )
     tailThread.start()
@@ -123,22 +151,19 @@ try:
     oauthCode = result.get("oauthCode")
     userInfoUrl = result.get("userInfoUrl")
 
-    if not playerId:
-        log('playerId not found in client log', isError=True)
+    if not playerId or not oauthCode or not userInfoUrl: # This sometimes happens (guessing its becuase it uses cached data instead of login)
+        log(
+            f"No fresh login detected this session "
+            f"(playerId={bool(playerId)}, oauthCode={bool(oauthCode)}, "
+            f"userInfoUrl={bool(userInfoUrl)})",
+            "Skipped",
+        )
         process.wait()
-        exit(1)
-    if not oauthCode:
-        log("oauthCode not found in client log", isError=True)
-        process.wait()
-        exit(1)
-    if not userInfoUrl:
-        log("userInfoUrl not found in client log", isError=True)
-        process.wait()
-        exit(1)
+        exit(0)
 
     process.wait()
 
-    body = {"playerId": playerId,"oauthCode": oauthCode, "userInfoURL": userInfoUrl}
+    body = {"playerId": playerId, "oauthCode": oauthCode, "userInfoURL": userInfoUrl}
 
     response = requests.post(
         BACKEND_URL,
