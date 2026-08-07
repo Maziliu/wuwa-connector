@@ -59,14 +59,22 @@ def waitForFreshLog(
     while not stopEvent.is_set():
         current = fileInformation(logPath)
         if current is not None:
-            if previousLogFileInfo is None: # The previous log file is deleted and created again 
+            if (
+                previousLogFileInfo is None
+            ):  # The previous log file is deleted and created again
                 return True
             sameInode = current[:2] == previousLogFileInfo[:2]
             shrunk = current[2] < previousLogFileInfo[2]
-            if not sameInode or shrunk: # The previous log file is not deleted but instead reused and wiped
+            if (
+                not sameInode or shrunk
+            ):  # The previous log file is not deleted but instead reused and wiped
                 return True
         time.sleep(pollInterval)
     return False
+
+
+MAX_BUFFER_SIZE_IN_CHARACTERS = 200000
+OVERLAP_ACROSS_TRIMS_IN_CHARACTERS = 2000
 
 
 def tailForCredentials(
@@ -74,7 +82,7 @@ def tailForCredentials(
     staleIdentity,
     result: dict,
     stopEvent: threading.Event,
-    pollInterval: float = 0.25,
+    pollInterval: float = 5.00,
 ) -> None:
     playerIdPattern = re.compile(r"SetUserId\s*\[playerId:\s*(\d+)\]")
     oauthCodePattern = re.compile(
@@ -83,13 +91,16 @@ def tailForCredentials(
     userInfoUrlPattern = re.compile(
         r'https://gar-service\.aki-game\.net/UserRegion/GetUserInfo\?[^\s\]"]+'
     )
+    conveneUrlPattern = re.compile(
+        r'https://(?:aki-gm-resources-oversea\.aki-game\.net)[^\s"\'<>]+'
+    )
     worldDonePattern = re.compile(r"WorldDoneAndCloseLoading")
 
     if not waitForFreshLog(logPath, staleIdentity, stopEvent, pollInterval):
         return
 
     decodedBuffer = ""
-    worldEntered = False
+    enteredGame = False
 
     with open(logPath, "rb") as file:
         while not stopEvent.is_set():
@@ -99,30 +110,41 @@ def tailForCredentials(
                 continue
 
             decodedBuffer += decodeBytes(chunk).decode("utf-8", errors="replace")
+            searchBuffer = decodedBuffer.replace("\n", "")
 
-            playerIdMatches = playerIdPattern.findall(decodedBuffer)
-            if playerIdMatches:
-                result["playerId"] = playerIdMatches[-1]
+            if result.get("playerId") is None:
+                playerIdMatches = playerIdPattern.findall(decodedBuffer)
+                if playerIdMatches:
+                    result["playerId"] = playerIdMatches[-1]
 
-            oauthMatches = oauthCodePattern.findall(decodedBuffer)
-            if oauthMatches:
-                result["oauthCode"] = oauthMatches[-1]
+            if result.get("oauthCode") is None:
+                oauthMatches = oauthCodePattern.findall(decodedBuffer)
+                if oauthMatches:
+                    result["oauthCode"] = oauthMatches[-1]
 
-            userInfoMatches = userInfoUrlPattern.findall(
-                decodedBuffer.replace("\n", "")
-            )
-            if userInfoMatches:
-                result["userInfoUrl"] = userInfoMatches[-1]
+            if result.get("userInfoUrl") is None:
+                userInfoMatches = userInfoUrlPattern.findall(searchBuffer)
+                if userInfoMatches:
+                    result["userInfoUrl"] = userInfoMatches[-1]
 
-            if not worldEntered and worldDonePattern.search(decodedBuffer):
-                worldEntered = True
+            if result.get("conveneUrl") is None:
+                conveneUrlMatches = conveneUrlPattern.findall(searchBuffer)
+                if conveneUrlMatches:
+                    result["conveneUrl"] = conveneUrlMatches[-1]
+                    log(f"{result['conveneUrl']}", "Found")
+
+            if not enteredGame and worldDonePattern.search(decodedBuffer):
+                enteredGame = True
                 log(f"{json.dumps(result, indent=2)}", "Found")
 
-            if worldEntered and all(
+            if all(
                 result.get(key) is not None
-                for key in ("playerId", "oauthCode", "userInfoUrl")
+                for key in ("playerId", "oauthCode", "userInfoUrl", "conveneUrl")
             ):
                 return
+
+            if len(decodedBuffer) > MAX_BUFFER_SIZE_IN_CHARACTERS:
+                decodedBuffer = decodedBuffer[-OVERLAP_ACROSS_TRIMS_IN_CHARACTERS:]
 
 
 if not BACKEND_API_KEY or not BACKEND_URL or not CLIENT_LOG_PATH:
@@ -144,26 +166,31 @@ try:
 
     process = subprocess.Popen(sys.argv[1:])
 
-    tailThread.join(timeout=120)
+    process.wait()
     stopEvent.set()
+    tailThread.join()
 
     playerId = result.get("playerId")
     oauthCode = result.get("oauthCode")
     userInfoUrl = result.get("userInfoUrl")
 
-    if not playerId or not oauthCode or not userInfoUrl: # This sometimes happens (guessing its becuase it uses cached data instead of login)
+    if (
+        not playerId or not oauthCode or not userInfoUrl
+    ):  # This sometimes happens (guessing its becuase it uses cached data instead of login)
         log(
             f"No fresh login detected this session "
             f"(playerId={bool(playerId)}, oauthCode={bool(oauthCode)}, "
             f"userInfoUrl={bool(userInfoUrl)})",
             "Skipped",
         )
-        process.wait()
         exit(0)
 
-    process.wait()
 
     body = {"playerId": playerId, "oauthCode": oauthCode, "userInfoURL": userInfoUrl}
+
+    conveneUrl = result.get("conveneUrl")
+    if conveneUrl:
+        body["conveneURL"] = conveneUrl
 
     response = requests.post(
         BACKEND_URL,
