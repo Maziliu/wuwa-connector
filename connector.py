@@ -73,10 +73,24 @@ def waitForFreshLog(
     return False
 
 
+def syncConveneAsync(conveneUrl: str) -> None:
+    def _post():
+        try:
+            response = requests.post(
+                f"{BACKEND_URL}/wuwa/sync-convene",
+                json={"conveneURL": conveneUrl},
+                headers={"x-api-key": BACKEND_API_KEY if BACKEND_API_KEY else "", "Content-Type": "application/json"},
+                timeout=35,
+            )
+            response.raise_for_status()
+            log(json.dumps(response.json(), indent=2), "Convene Synced")
+        except Exception as error:
+            log(f"Convene sync failed ({type(error).__name__}): {error}", isError=True)
+
+    threading.Thread(target=_post, daemon=True).start()
+
 MAX_BUFFER_SIZE_IN_CHARACTERS = 200000
 OVERLAP_ACROSS_TRIMS_IN_CHARACTERS = 2000
-
-
 def tailForCredentials(
     logPath: str,
     staleIdentity,
@@ -132,6 +146,7 @@ def tailForCredentials(
                 if conveneUrlMatches:
                     result["conveneUrl"] = conveneUrlMatches[-1]
                     log(f"{result['conveneUrl']}", "Found")
+                    syncConveneAsync(result['conveneUrl'])
 
             if not enteredGame and worldDonePattern.search(decodedBuffer):
                 enteredGame = True
@@ -188,12 +203,8 @@ try:
 
     body = {"playerId": playerId, "oauthCode": oauthCode, "userInfoURL": userInfoUrl}
 
-    conveneUrl = result.get("conveneUrl")
-    if conveneUrl:
-        body["conveneURL"] = conveneUrl
-
     response = requests.post(
-        BACKEND_URL,
+        f"{BACKEND_URL}/wuwa/sync-waveplates",
         json=body,
         headers={"x-api-key": BACKEND_API_KEY, "Content-Type": "application/json"},
     )
