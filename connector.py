@@ -106,7 +106,7 @@ def tailForCredentials(
         r'https://gar-service\.aki-game\.net/UserRegion/GetUserInfo\?[^\s\]"]+'
     )
     conveneUrlPattern = re.compile(
-        r'https://(?:aki-gm-resources-oversea\.aki-game\.net)[^\s"\'<>]+'
+        r'https://(?:aki-gm-resources-oversea\.aki-game\.net)[^\s"\'<>\[\]]+'
     )
     worldDonePattern = re.compile(r"WorldDoneAndCloseLoading")
 
